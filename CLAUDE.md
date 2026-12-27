@@ -17,8 +17,11 @@ Ezeket ő mondta ki, ezért kötöttek:
 - Ami Swiftyben lefordul és fut, az valódi Swiftben is változtatás nélkül működjön. Saját szintaxis nincs, pontosvessző sincs.
 - Annyit tudjon, mint a Lua. Kell `struct`, `enum` és szigorú típusosság.
 - Könnyen beágyazható legyen, és bekerülhessen az App Store-ba.
+- **Két futtatási mód kell:** VM az App Store-változatba, JIT (gépi kód) a szabadon terjesztett változatba. Az utóbbiban a felhasználók saját szkriptjei futnak gépi kódként.
 - Legyen opcionális, előfordított bájtkód. Annak a célja a legnagyobb sebesség.
 - Fő előnye a meglévő Swift-könyvtárak, köztük a Foundation natív hívása. C-könyvtár hívása jó, ha van, de nem kötelező.
+- A rendszerkönyvtárak hívható függvényei mindig automatikusan legyenek bekötve.
+- Meg lehessen tiltani, hogy a felhasználó szkriptje bizonyos dolgokat elérjen, például a közvetlen fájlkezelést a kijelölt területen kívül vagy az `UnsafePointer` típust.
 - Előbb tanulmány, utána működő prototípus példakódokkal.
 
 Az első kérés kizárta az öröklést, a kompozíciót és a generikus típusokat. Később külön tanulmányt kért arról, mi lenne, ha lennének protokollok, kompozíció, osztályok és teljes Embedded Swift. **Azt nem mondta, hogy ezek bekerüljenek a prototípusba**, ezért rá kell kérdezni.
@@ -39,8 +42,11 @@ Az első négyet a kódolás előtt tedd fel. A többi ráér addig, amíg a mun
 | 8 | Mi legyen a nyilvános név? | Ne Swifty | A név foglalt, a „Swift” pedig Apple-védjegy |
 | 9 | Melyik Foundation-függvényekkel induljon a prototípus? | `Date`, `components(separatedBy:)`, `sqrt` és társaik, kézzel bekötve | A naplófeldolgozó mintához ezek kellenek |
 | 10 | Mi lesz az első valódi felhasználás (játék, automatizálás, tanítás)? | – | Ez rangsorolja a könyvtárat, és ettől függ az App Store-kockázat is |
-| 11 | Honnan jönnek majd a szkriptek: csomagból, a felhasználótól vagy letöltve? | Az első kiadásban csak csomagból | A letöltött kód az App Review fő kockázata |
+| 11 | Honnan jönnek a szkriptek az App Store-változatban: csomagból, a felhasználótól vagy letöltve? (A szabad változatban a felhasználók írják őket, ez eldőlt.) | Az első kiadásban csak csomagból | A letöltött kód az App Review fő kockázata |
 | 12 | Milyen licenccel legyen nyilvános a tároló? | – | Most nincs licencfájl. Átvett kódnál (MIT, Apache-2.0) a szerzői jogi szöveget is mellékelni kell |
+| 13 | Milyen rendszereken fusson a szabad változat? | Először csak macOS-en, Intel és Apple processzoron | A JIT és a natív könyvtárak rendszerenként külön munkát adnak |
+| 14 | Épülhet-e a JIT a MIR könyvtárra? | Igen, MIT-licencű | Saját gépikód-generátor processzoronként több ezer sor |
+| 15 | Jó-e a „Mit érhet el a szkript” táblázat alapállapota, és ki adja meg az engedélyt: az alkalmazás vagy a felhasználó? | A táblázat szerint; az alkalmazás sorolja fel, a felhasználó szkriptenként hagyja jóvá | A megosztott szkript idegen kód |
 
 ## A legfontosabb szabály
 
@@ -105,9 +111,41 @@ Négy lépésből álló fordító: elemzés, deklarációk és méretek, típus
 
 Három dolgot már a prototípusba tégy be, mert utólag drága:
 
-- **Típusos köztes kód** a típusellenőrző és a kódkiadás között. Erre épül majd az optimalizáló.
+- **Típusos köztes kód** a típusellenőrző és a kódkiadás között. Erre épül majd az optimalizáló és a JIT is, ezért ne legyen benne bájtkódhoz kötött részlet.
 - **Objektumfejléc** típusmutatóval és számlálóval, valamint hely a táblán át hívó utasításnak. Ezeket használják majd a protokollok és az osztályok.
 - **Forrássorok** minden utasításhoz, hogy a hibaüzenet pontos helyre mutasson.
+
+### Két futtatási mód
+
+| | VM | JIT |
+| --- | --- | --- |
+| Hol | Mindenhol; iOS-en csak ez lehet | A szabad változatban; javaslat: először macOS-en |
+| Közös | Elemző, típusellenőrző, típusos köztes kód, futásidejű könyvtár, natív kötések, értékek elrendezése | Ugyanaz |
+| Saját rész | Bájtkód és értelmező | Fordítás a köztes kódból gépi kódra, a javaslat szerint a [MIR](https://github.com/vnmakarov/mir) könyvtárral |
+
+- **A JIT külön modul.** Az App Store-változatba egyáltalán ne forduljon bele.
+- **A VM a tartalék.** A JIT függvényenként fordít; amit nem tud, azt a VM futtatja. Ehhez a két mód hívási szabályának és rekeszeinek egyezniük kell.
+- **Három összevetés.** Minden teszt fusson a `swiftc`-vel, a VM-ben és a JIT-ben is, azonos kimenettel.
+- **A védelmek a gépi kódban is maradnak.** Tömbhatár, túlcsordulás, hívásmélység, memóriakeret és leállítási jelzés a ciklusokban. Hiba esetén csak a szkript álljon le, az alkalmazás ne.
+- **Megosztani csak forrást lehet.** A gépi kód mindig a felhasználó gépén készül. A natív függvények engedélyezett listája itt is érvényes.
+- **macOS:** Hardened Runtime mellett `com.apple.security.cs.allow-jit` jogosultság és `MAP_JIT` memória kell. A részletek a [tcc_and_swift_compiler_reuse.md](research_notes/Swift%20szintaxisú%20beágyazható%20szkriptnyelv/tcc_and_swift_compiler_reuse.md) jegyzetben vannak.
+
+### Mit érhet el a szkript
+
+A kötésgenerátor a rendszerkönyvtárak hívható részét automatikusan beköti, az alkalmazás fordításakor. A szkript ebből csak az engedélyezett neveket látja; a tiltott név fordítási hiba, a VM-ben és a JIT-ben egyformán.
+
+| Csoport | Példa | Alapállapot (javaslat) |
+| --- | --- | --- |
+| Számítás, szöveg, dátum | `sqrt`, `Date`, `components(separatedBy:)` | Engedélyezve |
+| Fájlok | `FileManager`, `String(contentsOfFile:)` | Tiltva; az alkalmazás egy-egy mappára engedélyezheti |
+| Hálózat, folyamatindítás | `URLSession`, `Process` | Tiltva, külön engedélyhez kötve |
+| Nyers memória, futásidejű névkeresés | `UnsafePointer`, `dlsym`, `NSClassFromString` | Mindig tiltva |
+| Még be nem sorolt függvény | Új rendszerverzió újdonsága | Tiltva, amíg valaki be nem sorolja |
+
+- **Fájlkezelés mappára szűkítve:** ne a nyers `FileManager` legyen bekötve, hanem ellenőrző közvetítő. Előbb oldja fel a `..` részeket és a szimbolikus hivatkozásokat, és csak utána döntsön. Ez minden útvonalat vagy URL-t kapó függvényre igaz.
+- **Bájtkódfájl:** betöltéskor a hívott natív függvények listáját újra vesd össze az engedélyekkel.
+- **Teszt:** minden tiltott csoporthoz legyen olyan szkript, amelyet a Swifty elutasít.
+- **Korlát:** a saját mérésben a Foundation nyilvános tagjainak 81%-ához készült leforduló kötés, a többi kézi munka vagy kimarad.
 
 ## Ütemterv
 
@@ -115,13 +153,16 @@ Három dolgot már a prototípusba tégy be, mert utólag drága:
 | --- | --- | --- |
 | 1. Nyelvleírás és tesztkészlet | A részhalmaz pontos listája, példaprogramok minden elemhez | Minden példa lefordul a `swiftc`-vel, és a kimenete rögzítve van |
 | 2. Prototípus | Elemző, típusellenőrző, egyszerű bájtkód, VM, néhány kézzel bekötött függvény, parancssori futtató | Minden elfogadott szkript ugyanazt írja ki, mint a `swiftc`-vel |
-| 3. Natív híd | Kötésgenerátor és Swift-modul az ellenőrzéshez | A naplófeldolgozó a generált kötésekkel is ugyanazt adja |
+| 3. Natív híd | Automatikus kötésgenerátor, engedélylista és Swift-modul az ellenőrzéshez | A naplófeldolgozó a generált kötésekkel is ugyanazt adja, a tiltott hívásokat a fordító elutasítja |
 | 4. Előfordítás | Optimalizáló, mentett és ellenőrzött bájtkódfájl | Négyből három próbaprogram legalább kétszer gyorsabb a Luánál |
 | 5. iOS-kiadás | Csomag, hibakereső, mintaalkalmazás | Az App Review elfogadja |
+| JIT (külön ág a 4. lépés után) | Gépi kód a köztes kódból, a szabad változathoz | Minden teszt azonos a VM-ben és a JIT-ben; négyből három próbaprogram legalább háromszor gyorsabb az optimalizált bájtkódnál (kitűzött cél, nem mérés) |
+
+A JIT nem függ az iOS-kiadástól, ezért a kettő sorrendje felcserélhető.
 
 Ha kérik a bővítést, a 2. lépés után jöjjön: előbb protokollok, kompozíció, `final` osztályok, `weak`, generikus függvények; aztán öröklés és generikus típusok.
 
-Méretbecslés: a prototípus 6–8 ezer sor, a bővítés további 5–9 ezer; a tesztek ezen felül vannak, a bővítésnél a natív közvetítő típusok is. A legbizonytalanabb rész a típusellenőrző.
+Méretbecslés a JIT nélkül: a prototípus 6–8 ezer sor, a bővítés további 5–9 ezer; a tesztek ezen felül vannak, a bővítésnél a natív közvetítő típusok is. A legbizonytalanabb rész a típusellenőrző.
 
 ## Tapasztalatok
 
@@ -142,7 +183,7 @@ Méretbecslés: a prototípus 6–8 ezer sor, a bővítés további 5–9 ezer; 
 **App Store**
 
 - A beépített értelmező és a csomagban szállított szkript kis kockázat, a letöltött új funkció tiltott (2.5.2).
-- Nincs JIT. A natív függvények listája fordításkor rögzül. Szkriptből érkező név soha ne jusson `dlsym`, `NSClassFromString` vagy `performSelector` hívásba.
+- Az App Store-változatban nincs JIT. A natív függvények listája fordításkor rögzül. Szkriptből érkező név soha ne jusson `dlsym`, `NSClassFromString` vagy `performSelector` hívásba.
 - A bájtkód mellett mindig legyen meg a forrás is.
 
 **Más projektek hibái**
@@ -154,7 +195,7 @@ Méretbecslés: a prototípus 6–8 ezer sor, a bővítés további 5–9 ezer; 
 **Gravity, TinyCC, Embedded Swift**
 
 - A Gravity mintának jó, alapnak nem: a szintaxisa eltér, és futás közben kezeli a típusokat.
-- A TCC-ből az ötlet vehető át, a gépi kód nem, mert az iOS-en nem futhat.
+- A TCC-ből az ötlet vehető át, a kódja nem: LGPL-licencű, és a MIR szerzőjének mérésében a TCC gépi kódja feleolyan gyors, mint a MIR-é.
 - A teljes Embedded Swiftet ne írd meg saját fordítóval. Arra a `swiftc` és a WebAssembly való, később, külön kiegészítésként.
 
 ## Munkakörnyezet
@@ -200,4 +241,5 @@ A jegyzetek angolul vannak, forráslinkekkel. A tanulmányok elsődleges, szerke
 - A mért bájtkódot kézzel írtuk; hogy a saját fordító mennyit ér el ebből, az a prototípusnál derül ki.
 - A generált Foundation-kötések nagy része csak lefordult, futás közben nem próbáltuk ki.
 - App Store-beküldés nem történt.
+- JIT-et nem próbáltunk ki. A MIR sebességadatai a szerzőjétől származnak.
 - A külső projektek állapota gyorsan változik. Döntés előtt nézd meg újra, főleg a Paper Plane-t és a Swift 6.5-öt.

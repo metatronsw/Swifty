@@ -13,7 +13,7 @@ A Swifty megvalósítható, és érdemes prototípussal folytatni. A nyelv a Swi
 | Sebesség | Optimalizált bájtkóddal 2,7–5,1-szer gyorsabb a Lua 5.5-nél (saját mérés, négy próbaprogram) |
 | Előfordított változat | Megéri: ugyanazon a VM-en 1,7–4-szeres gyorsulást adott |
 | Natív hívások | A Foundation nyilvános tagjainak 81%-ához készült leforduló kötés; C-függvény ugyanígy hívható |
-| TCC-szerű fordító | Megépíthető, de gépi kód helyett bájtkódot készít, mert iOS-en csak ez futhat |
+| TCC-szerű fordító | Megépíthető két kimenettel: bájtkód az App Store-ba, JIT gépi kód a szabad változatba |
 | Gravity | Mintának jó, alapnak nem: más a szintaxisa, és futás közben kezeli a típusokat |
 | Hasonló nyelvek | Legalább 11 projekt futtat Swift-kódot, de egyik sem fedi le az összes igényt |
 
@@ -32,8 +32,8 @@ A legfontosabb szabály egyirányú: amit a Swifty elfogad, azt a `swiftc` is le
 | Annyit tudjon, mint a Lua | Tömb, szótár, struct, enum, closure, hibakezelés, modulok; a korutin külön döntés. |
 | Struct, enum, szigorú típusok; nincs öröklés és generikus típus | Típusos bájtkód, futásidejű típuscímkék nélkül. |
 | Foundation és saját Swift könyvtárak hívása | Fordításkor generált kötések, futásidejű névkeresés nélkül. |
-| App Store | Nincs JIT, a kód mindig értelmezőben fut. |
-| Maximális sebesség | Előfordított, optimalizált köztes kód; a kiadott alkalmazásban akár natív fordítás. |
+| App Store | Az App Store-változatban nincs JIT, a kód ott mindig értelmezőben fut. |
+| Maximális sebesség | Előfordított, optimalizált köztes kód; a szabad változatban JIT, vagyis gépi kód. |
 
 ### Mit ad a szabály
 
@@ -83,7 +83,7 @@ A Bitrig saját értelmezővel futtatott Swift-kódot iPhone-on, natív híváso
 2. A bájtkód mellett őrizd meg a forrást, hogy bármikor megmutatható legyen.
 3. A natív függvények listája fordításkor rögzüljön. Szkriptből érkező név soha ne kerüljön `dlsym`, `NSClassFromString` vagy `performSelector` hívásba: [az Apple 2017-ben ezt kifogásolta](https://developer.apple.com/forums/thread/73640).
 4. A távoli betöltés külön bekapcsolható rész legyen, kevesebb natív függvénnyel.
-5. JIT-tel ne számolj: [közönséges iOS-alkalmazás nem használhatja](https://developer.apple.com/forums/thread/858626). macOS-en szabad.
+5. iOS-en JIT-tel ne számolj: [közönséges iOS-alkalmazás nem használhatja](https://developer.apple.com/forums/thread/858626). macOS-en szabad.
 
 Hogy a saját bájtkód „értelmezett” kódnak számít-e, arról nem találtam Apple-állásfoglalást. A gyakorlat mellette szól: az Expo [Hermes-bájtkódot frissít iOS-en](https://expo.dev/changelog/sdk-55).
 
@@ -390,12 +390,12 @@ A natív fordítás adja a legtöbbet: a saját mérésben 4,5–14-szer gyorsab
 
 ## TCC-szerű beágyazható fordító és a várható munka
 
-Egy kicsi, függőség nélküli könyvtár memóriából, ezredmásodpercek alatt fordíthat, és azonnal futtathat. A kimenete viszont bájtkód, mert iOS-en futás közben készült gépi kód nem futhat.
+Egy kicsi, függőség nélküli könyvtár memóriából, ezredmásodpercek alatt fordíthat, és azonnal futtathat. Az App Store-változatban a kimenete bájtkód, mert iOS-en futás közben készült gépi kód nem futhat. A szabad változatban ugyanez a fordító gépi kódot is készít.
 
 |  | TinyCC | Swifty-fordító |
 | --- | --- | --- |
 | Működés | [Egy menet, szintaxisfa nélkül](https://github.com/TinyCC/tinycc/blob/mob/tcc-doc.texi) | Négy lépés: elemzés, deklarációk és méretek, típusellenőrzés, kódkiadás |
-| Kimenet | Gépi kód | Bájtkód a VM-nek |
+| Kimenet | Gépi kód | Bájtkód a VM-nek, a szabad változatban gépi kód is |
 | Használat | [`tcc_compile_string`, `tcc_add_symbol`, `tcc_run`](https://github.com/TinyCC/tinycc/blob/mob/libtcc.h) | Ugyanez a három lépés: fordítás, kötés, futtatás |
 | Licenc | [LGPL 2.1](https://github.com/TinyCC/tinycc/blob/mob/COPYING), statikusan beépítve nehézkes | Saját kód |
 
@@ -420,9 +420,41 @@ try program.save(to: fileURL)
 try engine.load(fileURL).run()
 ```
 
-### Saját gépikód-generátor nem kell
+### JIT mód a szabad változathoz
 
-macOS-en a JIT [a Mac App Store-ban is megengedett](https://developer.apple.com/forums/thread/764282). A Swifty-szkriptet azonban a `swiftc` is lefordítja natívan, így egy saját generátor csak ezt ismételné. Ha egyszer mégis kell JIT macOS-re, az MIT-licencű [MIR](https://github.com/vnmakarov/mir) a jó kiindulás.
+A Swiftynek két futtatási módja lesz: VM az App Store-ba, JIT a szabadon terjesztett változatba. Ott a felhasználók saját szkriptjei gépi kódként futnak. A `swiftc` erre nem elég, mert a felhasználó gépén nincs ott.
+
+|  | VM | JIT |
+| --- | --- | --- |
+| Hol fut | Mindenhol, iOS-en [csak ez lehet](https://developer.apple.com/forums/thread/858626) | A szabad változatban, macOS-en |
+| Közös rész | Elemző, típusellenőrző, típusos köztes kód, futásidejű könyvtár, natív kötések | Ugyanaz |
+| Saját rész | Bájtkód és értelmező | Fordítás a köztes kódból gépi kódra |
+| Mikor indul | Azonnal, minden függvénynél | Függvényenként; amit nem tud lefordítani, azt a VM futtatja |
+
+A gépi kódot az MIT-licencű [MIR](https://github.com/vnmakarov/mir) könyvtárral készíteném, nem saját generátorral. Intel és Apple-processzorhoz is ad kódot. A szerzője mérésében a kódja a `gcc -O2` sebességének 81–92%-át éri el, a TCC-é 40–46%-át. A Lobster nevű nyelv [MIR-illesztője](https://github.com/aardappel/lobster/blob/master/dev/src/mirbind.cpp) mindössze 232 sor.
+
+macOS-en a JIT-hez az [`allow-jit` jogosultság](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-jit) kell, ha az alkalmazás a Hardened Runtime-ot használja. Az Apple szerint a [Mac App Store sem korlátozza](https://developer.apple.com/forums/thread/764282) a JIT-et, így később az is szóba jöhet.
+
+A felhasználói szkript idegen kód, ezért a gépi kódban is maradnak védelmek:
+
+- **Ellenőrzések:** a tömbhatár, a túlcsordulás és a hívásmélység vizsgálata nem hagyható el a sebesség kedvéért.
+- **Leállíthatóság:** a ciklusok és a hívások figyelik a leállítási jelzést, különben egy végtelen ciklus lefagyasztja az alkalmazást.
+- **Jogok:** a szkript csak az engedélyezett natív függvényeket hívhatja. A fájl- és hálózatelérés külön engedélyhez kötött.
+- **Megosztás:** a szkriptek forrásként terjednek, gépi kódként soha. A gépi kód mindig a felhasználó gépén készül.
+
+### Mit érhet el a szkript
+
+A rendszerkönyvtárak hívható részét a kötésgenerátor automatikusan beköti, az alkalmazás fordításakor. A szkript ebből csak azt látja, amit az alkalmazás engedélyez. A tiltott név már fordítási hiba, a VM-ben és a JIT-ben egyformán.
+
+| Csoport | Példa | Alapállapot |
+| --- | --- | --- |
+| Számítás, szöveg, dátum | `sqrt`, `Date`, `components(separatedBy:)` | Engedélyezve |
+| Fájlok | `FileManager`, `String(contentsOfFile:)` | Tiltva; az alkalmazás egy-egy mappára engedélyezheti |
+| Hálózat, folyamatindítás | `URLSession`, `Process` | Tiltva, külön engedélyhez kötve |
+| Nyers memória, futásidejű névkeresés | `UnsafePointer`, `dlsym`, `NSClassFromString` | Mindig tiltva |
+| Még be nem sorolt függvény | Új rendszerverzió újdonsága | Tiltva, amíg valaki be nem sorolja |
+
+A mappára szűkített fájlkezelés nem a nyers `FileManager`, hanem ellenőrző közvetítő: feloldja a `..` részeket és a szimbolikus hivatkozásokat, és csak utána dönt. Ugyanez a szűrés kell minden olyan függvényhez, amely útvonalat vagy URL-t kap.
 
 ### Mennyi munka
 
@@ -570,6 +602,8 @@ Először a nyelvleírást és a prototípust érdemes elkészíteni, mert ott d
 ![A második lépés a prototípus; minden lépés végén mérhető kapu dönt](kepek/utemterv.png)
 
 Amíg egy kapu nem teljesül, a következő lépés nem indul. Az első négy lépés ezen a gépen is elvégezhető.
+
+**A JIT külön ág:** a 4. lépés után indulhat, és nem függ az iOS-kiadástól. Akkor kész, ha minden teszt ugyanazt adja a VM-ben és a JIT-ben, és négyből három próbaprogram legalább háromszor gyorsabb az optimalizált bájtkódnál. A háromszoros érték kitűzött cél, nem mérés.
 
 ### Kockázatok
 
